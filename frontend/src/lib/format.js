@@ -22,3 +22,8 @@ export function shortTitle(title) {
 }
 
 export const cn = (...classes) => classes.filter(Boolean).join(' ')
+
+const df = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+
+// '2019-03-05' → «5 марта 2019 г.»
+export const formatDate = (iso) => df.format(new Date(iso))

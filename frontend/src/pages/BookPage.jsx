@@ -1,4 +1,4 @@
-import { BookCheck, BookMarked, BookOpen, ChevronRight, EyeOff, Undo2 } from 'lucide-react'
+import { BookCheck, BookMarked, BookOpen, ChevronRight, EyeOff, Merge, Undo2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { track, trackRecClick } from '../api/events.js'
@@ -10,7 +10,8 @@ import { Button } from '../components/Button.jsx'
 import { Chip } from '../components/Chip.jsx'
 import { OriginChip } from '../components/OriginChip.jsx'
 import { RatingStars } from '../components/RatingStars.jsx'
-import { ReviewSummary } from '../components/ReviewSummary.jsx'
+import { FitHint } from '../components/FitHint.jsx'
+import { ReaderVoices } from '../components/ReaderVoices.jsx'
 import { WhyRecommended } from '../components/WhyRecommended.jsx'
 import { useToast } from '../components/toast-context.js'
 import { formatCount, RATINGS } from '../lib/format.js'
@@ -265,6 +266,12 @@ export function BookPage() {
 
           <WhyRecommended reason={book.recommendation} book={book} />
 
+          <FitHint book={book} />
+
+          <Button as={Link} to={`/mix?books=${encodeURIComponent(book.id)}`} className="self-start">
+            <Merge size={16} aria-hidden /> Смешать с другой
+          </Button>
+
           <Annotation book={book} />
 
           <div className="flex flex-wrap gap-2">
@@ -274,8 +281,7 @@ export function BookPage() {
         </div>
       </article>
 
-      {/* «Что говорят читатели» (2.6): сводка — над списком отзывов; списка на фронтенде пока нет */}
-      <ReviewSummary key={`reviews-${book.id}`} summary={book.reviewSummary} className="max-w-2xl" />
+      <ReaderVoices key={`reviews-${book.id}`} book={book} className="max-w-2xl" />
 
       <BookShelf
         title="Похожие книги"

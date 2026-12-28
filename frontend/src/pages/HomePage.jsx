@@ -8,6 +8,7 @@ import { BookShelf } from '../components/BookShelf.jsx'
 import { Button } from '../components/Button.jsx'
 import { Chip, ChipSkeleton } from '../components/Chip.jsx'
 import { SkeletonLine } from '../components/Skeleton.jsx'
+import { ASPECTS, PRAISE_ASPECTS } from '../lib/aspects.js'
 import { shortTitle } from '../lib/format.js'
 import { bookNames } from '../lib/bookNames.js'
 import { sectionLabel } from '../lib/sections.js'
@@ -60,6 +61,30 @@ function PopularIn({ preferred }) {
                 {sectionLabel(s.name)}
               </Chip>
             ))}
+      </div>
+    </BookShelf>
+  )
+}
+
+// «Книги, которые хвалят за…» (2.9): аспект из сводок отзывов выбирается чипом
+function PraisedFor() {
+  const [praise, setPraise] = useState(PRAISE_ASPECTS[0])
+  const books = useBooks({ praise, sort: 'praise', limit: 12 })
+
+  return (
+    <BookShelf
+      title={`Книги, которые хвалят за ${ASPECTS[praise].acc}`}
+      subtitle="По отзывам читателей: сначала те, о которых пишут это чаще"
+      items={books.data?.items}
+      loading={books.isPending}
+      error={books.error}
+    >
+      <div role="group" aria-label="За что хвалят" className="scrollbar-none -mx-4 flex gap-2 overflow-x-auto px-4 py-1">
+        {PRAISE_ASPECTS.map((a) => (
+          <Chip key={a} selected={a === praise} onClick={() => setPraise(a)}>
+            {ASPECTS[a].label}
+          </Chip>
+        ))}
       </div>
     </BookShelf>
   )
@@ -189,6 +214,8 @@ export function HomePage() {
           />
         ) : null,
       )}
+
+      <PraisedFor />
 
       <PopularIn preferred={preferred} />
     </div>

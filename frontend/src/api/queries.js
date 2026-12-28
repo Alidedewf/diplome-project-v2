@@ -1,8 +1,11 @@
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   deleteAccount,
   getBook,
   getBooks,
+  getFit,
+  getMix,
+  getReviews,
   getHidden,
   getOnboardingRound,
   getRatings,
@@ -35,6 +38,38 @@ export const useSimilarBooks = (id) =>
 
 export const useRecommendations = () => useQuery({ queryKey: ['recommendations'], queryFn: () => getRecommendations() })
 
+// ——— Отзывы, «Подойдёт ли вам», «Смешать книги» (2.9) ———
+
+const REVIEWS_PAGE = 4
+
+export const useReviews = (id) =>
+  useInfiniteQuery({
+    queryKey: ['book', id, 'reviews'],
+    queryFn: ({ pageParam }) => getReviews(id, { limit: REVIEWS_PAGE, offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0)
+      return loaded < last.total && last.items.length ? loaded : undefined
+    },
+    enabled: Boolean(id),
+  })
+
+// Зависит от всех оценок читателя, поэтому свой ключ: после любого действия перечитывается
+export const useFit = (id, { enabled = true } = {}) =>
+  useQuery({ queryKey: ['fit', id], queryFn: () => getFit(id), enabled: enabled && Boolean(id), staleTime: 0 })
+
+// Пока считается новое смешение (сдвинули ползунок), на экране остаётся прежнее
+export const useMix = ({ books, weights, text }, { enabled = true } = {}) =>
+  useQuery({
+    queryKey: ['mix', books, weights, text],
+    queryFn: ({ signal }) => getMix({ books, weights, text }, { signal }),
+    placeholderData: keepPreviousData,
+    enabled,
+  })
+
+// Названия выбранных для смешения книг — из их карточек (кэш общий со страницей книги)
+export const useBooksById = (ids) => useQueries({ queries: ids.map((id) => ({ queryKey: ['book', id], queryFn: () => getBook(id) })) })
+
 // ——— Поиск ———
 
 const PAGE = 24
@@ -45,7 +80,7 @@ const nextPage = (last, pages) => {
   return loaded < last.total && last.items.length ? loaded : undefined
 }
 
-// params — { q, section?, year?, rating?, hideRead? }
+// params — { q, section?, year?, rating?, praise?, hideRead? }
 export const useSearch = (params) =>
   useInfiniteQuery({
     queryKey: ['search', params],
@@ -160,6 +195,8 @@ export function useBookAction(id, { onError } = {}) {
       qc.invalidateQueries({ queryKey: key, exact: true })
       qc.invalidateQueries({ queryKey: ['recommendations'] })
       qc.invalidateQueries({ queryKey: ['search'] })
+      qc.invalidateQueries({ queryKey: ['fit'] })
+      qc.invalidateQueries({ queryKey: ['mix'] })
       // Кабинет уже поправлен на месте; открытый список не перечитываем, чтобы строки не прыгали
       // (сервер упорядочивает по времени изменения) — остальное обновится при следующем открытии
       qc.invalidateQueries({ queryKey: ['me'], refetchType: 'none' })
@@ -241,7 +278,7 @@ export const useUpdateProfile = () => useMutation({ mutationFn: updateProfile })
 
 // Сменился язык чтения (2.8): сервер иначе упорядочивает «популярное» и пишет объяснения рекомендаций
 // (русским названием), а ключи этих запросов язык не содержат — перечитываем их
-const LANGUAGE_DEPENDENT = new Set(['books', 'book', 'recommendations', 'search', 'suggest'])
+const LANGUAGE_DEPENDENT = new Set(['books', 'book', 'recommendations', 'search', 'suggest', 'mix'])
 export function useRefreshAfterLanguageChange() {
   const queryClient = useQueryClient()
   return () => queryClient.invalidateQueries({ predicate: (q) => LANGUAGE_DEPENDENT.has(q.queryKey[0]) })

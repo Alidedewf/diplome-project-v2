@@ -14,10 +14,15 @@ export const getBooks = (params = {}) => request('/books', { params })
 export const getBook = (id) => request(`/books/${enc(id)}`)
 export const getSimilarBooks = (id, { limit = 12 } = {}) => request(`/books/${enc(id)}/similar`, { params: { limit } })
 export const getRecommendations = ({ limit = 16 } = {}) => request('/recommendations', { params: { limit } })
+export const getReviews = (id, { limit = 4, offset = 0 } = {}) => request(`/books/${enc(id)}/reviews`, { params: { limit, offset } })
+export const getFit = (id) => request(`/books/${enc(id)}/fit`)
+// books и weights — массивы, в адрес уходят через запятую
+export const getMix = ({ books, weights, text, limit = 12 }, { signal } = {}) =>
+  request('/mix', { params: { books, weights, text, limit }, signal })
 
 // ——— Поиск ———
-export const searchBooks = ({ q, section, year, rating, hideRead, limit = 20, offset = 0 }, { signal } = {}) =>
-  request('/search', { params: { q, section, year, rating, hideRead, limit, offset }, signal })
+export const searchBooks = ({ q, section, year, rating, praise, hideRead, limit = 20, offset = 0 }, { signal } = {}) =>
+  request('/search', { params: { q, section, year, rating, praise, hideRead, limit, offset }, signal })
 export const suggestBooks = (q, { signal } = {}) => request('/search/suggest', { params: { q }, signal })
 
 // ——— Онбординг ———

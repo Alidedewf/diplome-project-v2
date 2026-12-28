@@ -6,6 +6,7 @@ import { useAuth } from '../auth/context.js'
 import { BookCard, BookCardSkeleton } from '../components/BookCard.jsx'
 import { Button } from '../components/Button.jsx'
 import { Spinner } from '../components/Spinner.jsx'
+import { ASPECTS, PRAISE_ASPECTS } from '../lib/aspects.js'
 import { formatCount } from '../lib/format.js'
 import { sectionLabel } from '../lib/sections.js'
 
@@ -24,8 +25,9 @@ const RATINGS = [
   ['4', 'От 4'],
   ['3.5', 'От 3,5'],
 ]
+const PRAISE = [['', 'Не важно'], ...PRAISE_ASPECTS.map((a) => [a, ASPECTS[a].label])]
 const BOOKS = { one: 'книга', few: 'книги', many: 'книг' }
-const FILTERS = ['section', 'year', 'rating', 'hideRead']
+const FILTERS = ['section', 'year', 'rating', 'praise', 'hideRead']
 
 function Select({ label, value, onChange, options }) {
   const id = useId()
@@ -57,6 +59,8 @@ export function SearchPage() {
   const [params, setParams] = useSearchParams()
   const q = params.get('q')?.trim() ?? ''
   const filters = Object.fromEntries(FILTERS.map((k) => [k, params.get(k) ?? '']))
+  // чужое значение в адресе сервер отвергнет — считаем, что фильтра нет
+  if (!PRAISE_ASPECTS.includes(filters.praise)) filters.praise = ''
   const sections = useSections()
   const search = useSearch({ q, ...filters, hideRead: user && filters.hideRead === '1' })
 
@@ -102,7 +106,7 @@ export function SearchPage() {
         <p className="flex items-center gap-2 text-sm font-medium">
           <SlidersHorizontal size={16} className="text-muted" aria-hidden /> Фильтры
         </p>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Select
             label="Раздел"
             value={filters.section}
@@ -111,6 +115,7 @@ export function SearchPage() {
           />
           <Select label="Год издания" value={filters.year} onChange={(v) => setFilter('year', v)} options={YEARS} />
           <Select label="Оценка читателей" value={filters.rating} onChange={(v) => setFilter('rating', v)} options={RATINGS} />
+          <Select label="За что хвалят" value={filters.praise} onChange={(v) => setFilter('praise', v)} options={PRAISE} />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <label className="flex items-center gap-2 text-sm">

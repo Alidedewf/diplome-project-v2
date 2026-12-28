@@ -10,14 +10,22 @@
 //   User           { id, email, name, createdAt, onboardingCompleted, readingLanguages: ('ru' | 'kk' | 'en')[] }
 //   register / login       → { token, user }; getMe → User
 //   getSections()          → [{ name, booksCount }]
-//   getBooks(p)            → { items: Book[], total }   p: { section?, source?: 'ru' | 'kz', sort?: 'popular' | 'rating', limit?, offset? }
+//   getBooks(p)            → { items: Book[], total }   p: { section?, source?: 'ru' | 'kz', sort?: 'popular' | 'rating', praise?: aspect, limit?, offset? }
+//                            praise (2.9) — только книги, у которых этот аспект хвалят (lib/aspects.js)
 //   getBook(id)            → Book & { annotationRu, annotationSource: 'wikipedia' | 'mt' | null, annotationUrl, recommendation: Reason | null, my: { rating, shelf, hidden } | null }
 //                            + reviewSummary: { analyzed, overall: { verdict, sharePos, mentions, quotePos, quoteNeg } | null, aspects: [{ aspect, label, verdict, sharePos, mentions, quotePos, quoteNeg }],
 //                              info: [{ aspect, label, mentions, quotePos }] } | null   verdict: praise | mixed | criticize (components/ReviewSummary.jsx)
 //   getSimilarBooks(id, p) → Book[]
+//   getReviews(id, p)      → { items: [{ rating: 1–5, title, text, verified, helpful, date: 'YYYY-MM-DD' }], total }   p: { limit?, offset? }
+//                            отзывы на английском, не больше 10 на книгу; нет отзывов — { items: [], total: 0 }
+//   getFit(id)             → { status: 'ready' | 'need_more' | 'no_data', likedBooks, matches: [{ aspect, label, verdict, sharePos, mentions,
+//                              likedPraised, likedTotal }], cautions: [{ aspect, label, sharePos, mentions, quoteNeg }] }   только после входа
+//   getMix(p)              → { seeds: Book[], items: [{ book, closest: id | 'text' | 'all' }], textUsed: boolean }
+//                            p: { books: id[] (1–3, одна — только с text), weights?: int[] (1–100, по порядку книг), text?, limit? }
+//                            нет книги — 404, у книги нет вектора — 422 'no_vector'
 //   getRecommendations(p)  → { forYou: [{ book, reason }], becauseYouLiked: [{ seed: Book, items: [{ book, reason }] }],
 //                              series: [{ name, seeds: Book[], items: [{ book, reason }] }], local: [{ source: 'ru' | 'kz', items: [{ book, reason }] }] }
-//   searchBooks(p)         → { items: Book[], total, fuzzy, mode: 'hybrid' | 'keyword' | 'semantic' }   p: { q, section?, year?: '2015' | '2010-2015', rating?, hideRead?, limit?, offset? }
+//   searchBooks(p)         → { items: Book[], total, fuzzy, mode: 'hybrid' | 'keyword' | 'semantic' }   p: { q, section?, year?: '2015' | '2010-2015', rating?, praise?, hideRead?, limit?, offset? }
 //   suggestBooks(q)        → [{ id, title, titleRu, author, authorRu, year, cover }]
 //   getOnboardingRound()   → { session, round, done, items: [{ book, reason }] }
 //   sendOnboardingAnswers({ topics?, description?, readingLanguages?, round?, answers?: [{ bookId, answer: 'like' | 'dislike' | 'unread', source?: 'round' | 'search' }], completed? }) → { saved, user }
@@ -46,6 +54,9 @@ export const {
   getBooks,
   getBook,
   getSimilarBooks,
+  getReviews,
+  getFit,
+  getMix,
   getRecommendations,
   searchBooks,
   suggestBooks,

@@ -7,6 +7,7 @@ import { LoginPage, RegisterPage } from './pages/AuthPages.jsx'
 import { BookPage } from './pages/BookPage.jsx'
 import { HomePage } from './pages/HomePage.jsx'
 import { Layout } from './pages/Layout.jsx'
+import { MixPage } from './pages/MixPage.jsx'
 import { OnboardingPage } from './pages/OnboardingPage.jsx'
 import { HiddenPage } from './pages/me/HiddenPage.jsx'
 import { MeLayout } from './pages/me/MeLayout.jsx'
@@ -40,6 +41,7 @@ const router = createBrowserRouter([
       { index: true, element: <HomePage /> },
       { path: 'book/:id', element: <BookPage /> },
       { path: 'search', element: <SearchPage /> },
+      { path: 'mix', element: <MixPage /> },
       { path: 'login', element: <LoginPage /> },
       { path: 'register', element: <RegisterPage /> },
       // Только после входа: без него — на /login с возвратом обратно

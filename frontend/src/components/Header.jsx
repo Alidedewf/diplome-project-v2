@@ -1,4 +1,4 @@
-import { BookMarked, LogOut, Moon, Sparkles, Sun, UserRound } from 'lucide-react'
+import { BookMarked, LogOut, Merge, Moon, Sparkles, Sun, UserRound } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { loginPath, useAuth } from '../auth/context.js'
@@ -114,6 +114,20 @@ export function Header() {
         <Logo />
         <SearchBox className="col-span-3 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1" />
         <div className="col-start-3 row-start-1 flex items-center justify-end gap-1">
+          {/* на узких экранах — только значок, подпись не помещается */}
+          <Button
+            as={Link}
+            to="/mix"
+            variant="ghost"
+            size="icon"
+            className="lg:w-auto lg:px-3"
+            aria-label="Смешать книги"
+            title="Смешать книги"
+            aria-current={location.pathname === '/mix' ? 'page' : undefined}
+          >
+            <Merge size={19} aria-hidden />
+            <span className="ml-2 hidden text-sm lg:inline">Смешать книги</span>
+          </Button>
           <Button
             variant="ghost"
             size="icon"

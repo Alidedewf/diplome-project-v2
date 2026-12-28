@@ -1,5 +1,6 @@
 // Запасной режим без сервера (VITE_USE_MOCKS=1): данные из shared/mock/books_sample.json,
 // пользователи и их действия — в localStorage. Формы ответов те же, что у настоящего API (см. ./index.js).
+import { PRAISE_ASPECTS, aspectLabel } from '../lib/aspects.js'
 import { readsRussian } from '../lib/bookNames.js'
 import { sectionLabel, subsectionLabel } from '../lib/sections.js'
 import { ApiError, getToken, setToken } from './http.js'
@@ -183,6 +184,52 @@ const REVIEW_SUMMARIES = {
     ],
   },
   B006LSZECO: null,
+}
+
+// ——— Отзывы и «что хвалят» (2.9) ———
+
+// Устойчивое «случайное» число по строке: одна и та же книга всегда получает одно и то же
+function hash(text) {
+  let h = 2166136261
+  for (const ch of text) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0
+  return h
+}
+
+// Что хвалят у книги: у книг со сводкой — из неё, у остальных книг Amazon — выдуманный набор по id;
+// у своих русских и казахских книг отзывов нет
+function praisedAspects(book) {
+  if (book.id in REVIEW_SUMMARIES) return REVIEW_SUMMARIES[book.id]?.aspects.filter((a) => a.verdict === 'praise').map((a) => a.aspect) ?? []
+  if (book.source !== 'amazon') return []
+  return PRAISE_ASPECTS.filter((aspect) => hash(`${book.id}:${aspect}`) % 3 === 0)
+}
+const hasPraise = (book, praise) => !praise || praisedAspects(book).includes(praise)
+
+// Тексты отзывов придуманы для моков: длинный — чтобы проверить сворачивание, без заголовка — тоже бывает
+const REVIEW_POOL = [
+  [5, 'Could not put it down', 'I started on a Friday evening and finished on Sunday morning. It has been a long time since a book kept me up like that.', true, 214],
+  [4, 'Strong, with a slow start', 'The first few chapters took some patience. Once everything is set up, the story moves and the payoff is worth it.', true, 41],
+  [2, 'Not for me', 'I understand why people like it, but I never cared about anyone in it. I skimmed the last third.', true, 22],
+  [5, 'Worth every page', 'This is the kind of book I keep thinking about weeks later.\n\nI went in with fairly high expectations because three friends had recommended it, and I was ready to be disappointed. I was not. The writing is confident without showing off, and the small details that seem unimportant early on turn out to matter a great deal. There are a couple of chapters in the middle where the pace drops and I wondered whether an editor could have trimmed them, but looking back they are doing quiet work: without them the ending would feel unearned.\n\nI would not give it to someone who wants a quick, light read. For anyone willing to spend some time with it, I cannot think of much I would change.', false, 5],
+  [3, null, 'Good in places, repetitive in others. I would borrow it from the library before buying.', true, 2],
+  [5, 'A favorite', 'Bought a second copy to give to my sister.', true, 1],
+  [1, 'Gave up halfway', 'Flat characters and a plot that goes in circles. I really tried.', false, 17],
+  [4, 'Good gift', 'My dad liked it and he is hard to please.', false, 0],
+  [5, 'Better than I expected', 'Clear, lively and never dull. I learned a few things and enjoyed the way they were told.', true, 11],
+  [3, 'Mixed feelings', 'The idea is excellent and the execution is uneven. Some chapters are wonderful, some feel like filler.', true, 3],
+]
+const reviewDate = (h) => `${2016 + (h % 8)}-${String(1 + (h % 12)).padStart(2, '0')}-${String(1 + (h % 28)).padStart(2, '0')}`
+
+// У части книг отзывов нет; у остальных — от 1 до 10
+function reviewsOf(book) {
+  if (book.source !== 'amazon') return []
+  const h = hash(book.id)
+  const listed = book.id in REVIEW_SUMMARIES
+  if (!listed && h % 5 === 0) return []
+  const count = listed ? { '0441172717': 10, '0062316095': 6, B006LSZECO: 9 }[book.id] : 1 + (h % 10)
+  return Array.from({ length: count }, (_, i) => {
+    const [rating, title, text, verified, helpful] = REVIEW_POOL[((listed ? 0 : h) + i) % REVIEW_POOL.length]
+    return { rating, title, text, verified, helpful, date: reviewDate(hash(`${book.id}-${i}`)) }
+  })
 }
 
 // Серии (2.8, п. 3): в выборке нет поля серии — узнаём несколько известных по названию
@@ -393,9 +440,9 @@ export async function getSections() {
   return delay(raw.sections.map((s) => ({ name: s.name, booksCount: s.books })))
 }
 
-export async function getBooks({ section, source, sort = 'popular', limit = 20, offset = 0 } = {}) {
+export async function getBooks({ section, source, praise, sort = 'popular', limit = 20, offset = 0 } = {}) {
   const { books, meanRating } = await loadData()
-  const list = books.filter((b) => (!section || b.section === section) && (!source || b.source === source))
+  const list = books.filter((b) => (!section || b.section === section) && (!source || b.source === source) && hasPraise(b, praise))
   list.sort(sort === 'rating' ? byWeighted(meanRating) : (a, b) => b.ratingsCount - a.ratingsCount)
   return delay({ items: list.slice(offset, offset + limit), total: list.length })
 }
@@ -490,9 +537,101 @@ export async function getRecommendations({ limit = 16 } = {}) {
   return delay({ forYou, becauseYouLiked, series, local: localRows })
 }
 
+export async function getReviews(id, { limit = 4, offset = 0 } = {}) {
+  const { byId } = await loadData()
+  const book = byId.get(id)
+  if (!book) return fail(404, 'book_not_found', `Книга ${id} не найдена`)
+  const all = reviewsOf(book)
+  return delay({ items: all.slice(offset, offset + limit), total: all.length })
+}
+
+// «Подойдёт ли вам» (2.9). Правило моков мягче серверного (там aspect хвалят не меньше чем у 3 книг и чаще
+// обычного), иначе на выборке из нескольких книг ответ ready почти не увидеть
+export async function getFit(id) {
+  const { byId } = await loadData()
+  const book = byId.get(id)
+  if (!book) return fail(404, 'book_not_found', `Книга ${id} не найдена`)
+  const account = currentAccount()
+  if (!account) return fail(401, 'unauthorized', 'Нужно войти в аккаунт')
+  const liked = profileOf(account, byId).liked.filter((b) => b.id !== id && praisedAspects(b).length)
+  const empty = { likedBooks: liked.length, matches: [], cautions: [] }
+  if (!REVIEW_SUMMARIES[id]) return delay({ status: 'no_data', ...empty }) // нет сводки — как на сервере, раньше need_more
+  if (liked.length < 3) return delay({ status: 'need_more', ...empty })
+  const aspects = REVIEW_SUMMARIES[id]?.aspects ?? []
+  const praised = (aspect) => liked.filter((b) => praisedAspects(b).includes(aspect)).length
+  const matches = aspects
+    .map(({ aspect, label, verdict, sharePos, mentions }) => ({ aspect, label, verdict, sharePos, mentions, likedPraised: praised(aspect), likedTotal: liked.length }))
+    .filter((m) => m.likedPraised >= 2)
+    .sort((a, b) => b.likedPraised - a.likedPraised)
+    .slice(0, 3)
+  const cautions = aspects
+    .filter((a) => a.verdict === 'criticize' && !matches.some((m) => m.aspect === a.aspect))
+    .slice(0, 2)
+    .map(({ aspect, label, sharePos, mentions, quoteNeg }) => ({ aspect, label: label ?? aspectLabel(aspect), sharePos, mentions, quoteNeg }))
+  return delay({ status: matches.length || cautions.length ? 'ready' : 'no_data', likedBooks: liked.length, matches, cautions })
+}
+
+// «Смешать книги» (2.9). Векторов в моках нет: близость — по разделу и теме, «смысл» пожелания — по нескольким
+// словам. Чтобы посмотреть редкие состояния: книга «Ұлпан» (kz-ulpan) — 422 no_vector; «офлайн» в пожелании —
+// textUsed: false; «ничего такого» — пустой ответ
+const TEXT_HINTS = [
+  [/космос|космич|фантаст/i, 'Science Fiction & Fantasy'],
+  [/любов|романт/i, 'Romance'],
+  [/детектив|убийств|тайн/i, 'Mystery, Thriller & Suspense'],
+  [/истори/i, 'History'],
+  [/бизнес|деньг/i, 'Business & Money'],
+  [/дет(и|ям|ск)/i, "Children's Books"],
+]
+
+export async function getMix({ books: ids = [], weights, text = '', limit = 12 }) {
+  const { books, byId, meanRating } = await loadData()
+  text = text.trim()
+  if (!ids.length || ids.length > 3 || new Set(ids).size !== ids.length || (ids.length === 1 && !text)) {
+    return fail(400, 'validation_error', 'Некорректные данные запроса')
+  }
+  const missing = ids.find((id) => !byId.has(id))
+  if (missing) return fail(404, 'book_not_found', `Книга ${missing} не найдена`)
+  if (ids.includes('kz-ulpan')) return fail(422, 'no_vector', 'У этой книги нет описания для сравнения')
+
+  const seeds = ids.map((id) => byId.get(id))
+  const w = weights?.length === seeds.length ? weights : seeds.map(() => 50)
+  const total = w.reduce((a, b) => a + b, 0)
+  const textUsed = Boolean(text) && !/офлайн/i.test(text)
+  if (/ничего такого/i.test(text)) return delay({ seeds, items: [], textUsed })
+  const wanted = textUsed ? TEXT_HINTS.filter(([re]) => re.test(text)).map(([, section]) => section) : []
+
+  const sim = (a, b) => (a.section === b.section ? 1 : 0) + (a.subsection && a.subsection === b.subsection ? 1 : 0)
+  const account = currentAccount()
+  const skip = new Set(Object.entries(account?.my ?? {}).filter(([, m]) => m.hidden || m.shelf === 'read').map(([id]) => id))
+  const series = new Set(seeds.map((s) => seriesOf(s)).filter(Boolean))
+  const scored = books
+    .filter((b) => b.source === 'amazon' && !ids.includes(b.id) && !skip.has(b.id) && !series.has(seriesOf(b)))
+    .map((book) => {
+      const near = seeds.map((s) => sim(s, book))
+      const textSim = wanted.includes(book.section) ? 2 : textUsed ? (hash(`${text}:${book.id}`) % 100) / 100 : 0
+      const score =
+        near.reduce((s, z, i) => s + (w[i] / total) * z, 0) + 0.5 * Math.min(...near) + textSim + weightedRating(book, meanRating) / 50
+      const best = Math.max(...near)
+      const closest = textUsed && textSim > best ? 'text' : best - Math.min(...near) < 0.5 ? 'all' : ids[near.indexOf(best)]
+      return { book, closest, score, near: best + textSim }
+    })
+    .filter((r) => r.near >= 1)
+    .sort((a, b) => b.score - a.score)
+  const byAuthor = new Map()
+  const items = []
+  for (const { book, closest } of scored) {
+    const n = byAuthor.get(book.author) ?? 0
+    if (n >= 2) continue
+    byAuthor.set(book.author, n + 1)
+    items.push({ book, closest })
+    if (items.length === limit) break
+  }
+  return delay({ seeds, items, textUsed })
+}
+
 // ——— Поиск ———
 
-export async function searchBooks({ q = '', section, year, rating, hideRead, limit = 20, offset = 0 }) {
+export async function searchBooks({ q = '', section, year, rating, praise, hideRead, limit = 20, offset = 0 }) {
   const { books } = await loadData()
   const query = q.trim().toLowerCase()
   if (!query) return fail(400, 'validation_error', 'Пустой запрос')
@@ -504,6 +643,7 @@ export async function searchBooks({ q = '', section, year, rating, hideRead, lim
       (!section || b.section === section) &&
       (!year || (b.year >= from && b.year <= to)) &&
       (!rating || b.rating >= Number(rating)) &&
+      hasPraise(b, praise) &&
       (!hideRead || my[b.id]?.shelf !== 'read'),
   )
   list.sort((a, b) => Number(b.title.toLowerCase().startsWith(query)) - Number(a.title.toLowerCase().startsWith(query)) || b.ratingsCount - a.ratingsCount)

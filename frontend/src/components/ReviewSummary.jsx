@@ -137,19 +137,15 @@ function Overall({ overall }) {
   )
 }
 
+// Заголовок блока — у родителя (ReaderVoices): он общий со списком отзывов
 export function ReviewSummary({ summary, className }) {
-  const titleId = useId()
   if (!summary) return null
   const { analyzed, overall, aspects = [], info = [] } = summary
   const groups = GROUPS.map((g) => ({ ...g, items: aspects.filter((a) => a.verdict === g.verdict) })).filter((g) => g.items.length)
   if (!overall && !groups.length && !info.length) return null
 
   return (
-    <section aria-labelledby={titleId} className={cn('flex flex-col gap-4', className)}>
-      <h2 id={titleId} className="text-xl font-semibold">
-        Что говорят читатели
-      </h2>
-    <div className="flex flex-col gap-5 rounded-lg border border-line bg-surface px-4 py-4 sm:px-5">
+    <div className={cn('flex flex-col gap-5 rounded-lg border border-line bg-surface px-4 py-4 sm:px-5', className)}>
       <p className="-mb-2 flex items-center gap-1.5 text-xs font-medium tracking-wide text-smart-text uppercase">
         <Sparkles size={13} className="text-smart" aria-hidden /> Сводка отзывов
       </p>
@@ -200,6 +196,5 @@ export function ReviewSummary({ summary, className }) {
         По {analyzed} {plural(analyzed, BY_REVIEWS)} · анализ — нейросеть, возможны ошибки
       </p>
     </div>
-    </section>
   )
 }
