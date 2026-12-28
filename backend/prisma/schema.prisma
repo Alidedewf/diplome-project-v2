@@ -79,6 +79,7 @@ model Book {
   events     Event[]
   embeddings BookEmbedding[]
   reviewSummary ReviewSummary?
+  reviews       BookReview[]
 
   @@index([section, ratingsCount(sort: Desc)])
   @@index([section, weightedRating(sort: Desc)])
@@ -304,4 +305,22 @@ model ReviewSummaryItem {
 
   @@id([bookId, rank])
   @@map("review_summary_items")
+}
+
+// Отзывы на карточке книги (2.6, 2.9): до 10 на книгу из data/processed/reviews_top50.parquet, rank — порядок показа;
+// перезаливается целиком (scripts/load-reviews.js). Имён и user_id нет
+model BookReview {
+  bookId   String   @map("book_id") @db.VarChar(16)
+  rank     Int      @db.SmallInt
+  rating   Int      @db.SmallInt
+  title    String
+  text     String
+  helpful  Int
+  verified Boolean
+  date     DateTime @db.Date
+
+  book Book @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@id([bookId, rank])
+  @@map("book_reviews")
 }

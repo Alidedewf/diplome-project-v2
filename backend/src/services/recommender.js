@@ -176,7 +176,7 @@ const fullText = (title) => (title.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []
 // Ряд похожих без засилья самой книги: одно издание на название; «франшиза» (тот же автор, книги о книге —
 // «The Science of Dune», «The Hunger Games and Philosophy», сборники «The Complete Gillian Flynn») — не больше
 // FRANCHISE_MAX; остальные авторы — не больше 2 книг каждый
-function diversify(seed, books, limit) {
+export function diversify(seed, books, limit, { franchiseMax = FRANCHISE_MAX } = {}) {
   const key = titleWords(seed.title).filter((w) => !STOP_WORDS.has(w)).slice(0, 2).join(' ')
   const author = seed.author ? fullText(seed.author) : ''
   const isFranchise = (b) => (seed.author && b.author === seed.author) || hasPhrase(fullText(b.title), key)
@@ -188,7 +188,7 @@ function diversify(seed, books, limit) {
     const edition = editionKey(b.title)
     if (editions.has(edition)) continue
     if (isFranchise(b)) {
-      if (franchise >= FRANCHISE_MAX) continue
+      if (franchise >= franchiseMax) continue
       franchise++
     }
     editions.add(edition)

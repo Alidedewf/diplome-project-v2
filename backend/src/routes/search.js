@@ -3,6 +3,7 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { Prisma, prisma } from '../db.js'
+import { praised, praiseSchema } from '../lib/aspects.js'
 import { optionalAuth, prefersRussian } from '../lib/auth.js'
 import { bookColumns, toBook } from '../lib/books.js'
 import { semanticSearch } from '../lib/embeddings.js'
@@ -47,6 +48,7 @@ const searchSchema = z.object({
   year: yearSchema.optional(),
   rating: z.coerce.number().min(1).max(5).optional(), // минимальная средняя оценка
   hideRead: z.enum(['1', 'true', '0', 'false']).transform((v) => v === '1' || v === 'true').optional(),
+  praise: praiseSchema, // только книги, у которых этот аспект хвалят (2.9)
   mode: z.enum(['hybrid', 'keyword', 'semantic']).default('hybrid'), // keyword и semantic — для сравнения (эксперимент E5)
   // Вес смысловой части в RRF (эксперимент E5): число 0–5 или auto — по длине запроса. По умолчанию 1 — как раньше
   semWeight: z.union([z.literal('auto'), z.coerce.number().min(0).max(5)]).default(SEM_WEIGHT),
@@ -83,11 +85,12 @@ async function authorsNamed(q) {
   return rows.map((r) => r.author)
 }
 
-function filters({ section, year, rating, hideRead }, user) {
+function filters({ section, year, rating, hideRead, praise }, user) {
   const parts = []
   if (section) parts.push(Prisma.sql`b.section = ${section}`)
   if (year) parts.push(Prisma.sql`b.year BETWEEN ${year.from} AND ${year.to}`)
   if (rating) parts.push(Prisma.sql`b.rating >= ${rating}`)
+  if (praise) parts.push(praised(praise))
   if (hideRead && user) {
     parts.push(Prisma.sql`NOT EXISTS (SELECT 1 FROM shelves s WHERE s.user_id = ${user.id} AND s.book_id = b.id AND s.shelf = 'read')`)
   }
@@ -231,7 +234,7 @@ export function fuse(keyword, semantic, semWeight = SEM_WEIGHT, boosted = new Se
   return [...pinned, ...rest]
 }
 
-// GET /search?q=&section=&year=&rating=&hideRead=&mode= → { items: Book[], total, fuzzy, mode }
+// GET /search?q=&section=&year=&rating=&hideRead=&praise=&mode= → { items: Book[], total, fuzzy, mode }
 // mode: hybrid (по умолчанию) — обычный + смысловой, RRF; keyword — только обычный; semantic — только смысловой.
 // В ответе mode — каким поиском найдено на самом деле: ML-сервис недоступен — keyword, без ошибки.
 // fuzzy: true — точных совпадений мало, к ним добавлены похожие написания (исправление опечаток)

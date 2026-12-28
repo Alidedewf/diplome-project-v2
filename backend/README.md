@@ -17,6 +17,7 @@ npm run load:own-books          # свой каталог русских и ка
 npm run load:item-neighbors     # соседи ItemKNN из последней сборки models/serve/ → item_neighbors (~30 с, заменяет целиком)
 npm run load:review-summary     # сводки отзывов data/processed/review_summary_site.parquet (заменяет целиком, см. «Сводка отзывов»)
 npm run dev                     # API: http://localhost:3000/api
+npm run load:reviews            # до 10 отзывов на книгу (нужны книги)
 npm test                        # vitest + supertest, отдельная база bookmind_test
 ```
 
@@ -32,10 +33,13 @@ npm test                        # vitest + supertest, отдельная баз�
 | `POST /auth/register` `{ email, password, name }` · `POST /auth/login` `{ email, password }` | `{ token, user }` |
 | `GET /auth/me` | `{ user }` |
 | `GET /sections` | `[{ name, booksCount }]` |
-| `GET /books?section=&source=amazon\|ru\|kz&sort=popular\|rating&limit=&offset=` | `{ items: Book[], total }` |
+| `GET /books?section=&source=amazon\|ru\|kz&sort=popular\|rating\|praise&praise=&limit=&offset=` | `{ items: Book[], total }` |
 | `GET /books/:id` | `Book & { annotationRu, annotationSource: 'wikipedia' \| 'mt' \| null, annotationUrl, reviewSummary: ReviewSummary \| null, recommendation: Reason \| null, my: { rating, shelf, hidden } \| null }` |
 | `GET /books/:id/similar?limit=` | `Book[]` |
-| `GET /search?q=&section=&year=2015\|2010-2015&rating=&hideRead=1&mode=hybrid\|keyword\|semantic&semWeight=&limit=&offset=` | `{ items: Book[], total, fuzzy, mode }` |
+| `GET /books/:id/reviews?limit=4&offset=0` | `{ items: [{ rating, title, text, verified, helpful, date }], total }` |
+| `GET /books/:id/fit` (после входа) | `{ status: 'ready' \| 'need_more' \| 'no_data', likedBooks, matches, cautions }` |
+| `GET /mix?books=id1,id2[,id3]&weights=50,50&text=&limit=12` | `{ seeds: Book[], items: [{ book, closest: id \| 'text' \| 'all' }], textUsed }` |
+| `GET /search?q=&section=&year=2015\|2010-2015&rating=&hideRead=1&praise=&mode=hybrid\|keyword\|semantic&semWeight=&limit=&offset=` | `{ items: Book[], total, fuzzy, mode }` |
 | `GET /search/suggest?q=` | `[{ id, title, titleRu, author, authorRu, year, cover }]` |
 | `GET /recommendations?limit=` | `{ forYou: [{ book, reason }], series: [{ name, seeds: Book[], items: [{ book, reason }] }], local: [{ source: 'ru' \| 'kz', items: [{ book, reason }] }], becauseYouLiked: [{ seed, items: [{ book, reason }] }] }` |
 | `GET /onboarding/next-round` | `{ session, round, done, items: [{ book, reason }] }` |
@@ -104,6 +108,24 @@ npm run load:embeddings -- [путь к parquet] [--model имя] [--work-mem 90
 ```powershell
 npm run load:review-summary -- [путь к parquet]   # по умолчанию data/processed/review_summary_site.parquet
 ```
+
+## Список отзывов
+
+Решения.md 2.6, 2.9. `load:reviews` берёт `data/processed/reviews_top50.parquet` (до 50 отзывов на книгу) и перезаписывает `book_reviews` целиком в одной транзакции: до 10 отзывов на книгу; внутри звезды — по полезности, звёзды чередуются пропорционально их доле. Книги вне каталога пропускаются и считаются; отзывы без текста — тоже мимо; HTML-разметка убирается, текст — до 2000 символов по границе слова с «…». `user_id` и имён нет ни в таблице, ни в ответе. DuckDB ограничен 700 МБ и пишет рабочие файлы во временную папку (на полном файле процесс занимает ~600 МБ, чтение — около минуты без учёта записи в базу; отзывов получается ~3,8 млн, ~2,7 ГБ текста).
+
+```powershell
+npm run load:reviews -- [путь к parquet]   # по умолчанию data/processed/reviews_top50.parquet
+```
+
+`GET /books/:id/reviews?limit=&offset=` (`limit` 1–50, по умолчанию 4): отзывов нет — `{ items: [], total: 0 }`, нет книги — 404. `date` — `YYYY-MM-DD`, `title` может быть пустой строкой.
+
+## Смешать книги, «Подойдёт ли вам», «За что хвалят»
+
+Решения.md 2.9. Процентов «совпадения» нигде нет — только факты.
+
+- **`GET /mix`** ([src/services/mix.js](src/services/mix.js)): 1–3 книги без повторов (одна — только с `text`), `weights` — целые 1–100 по порядку книг (по умолчанию поровну), `limit` 1–50. Кандидаты — по 150 ближайших по вектору (`EMBEDDING_MODEL`) к каждому зерну и к взвешенной сумме; балл — Σ wᵢ·zᵢ + 0,5·min(zᵢ), z-оценки — внутри объединённого пула. `closest` — зерно с наибольшим zᵢ, `'all'` — разброс z меньше 0,5. Только книги Amazon от 20 оценок, без самих зёрен, их изданий и «франшиз» (тот же автор или название зерна в названии), не больше 2 книг автора; вошедшему — без скрытых и прочитанных. `text` — ещё одно зерно с весом среднего; ML-сервис не ответил или у него другая модель — `textUsed: false`. Нет книги — 404, нет вектора — 422 `no_vector`.
+- **`GET /books/:id/fit`** ([src/services/fit.js](src/services/fit.js)): понравившиеся — 4–5★ и «Нравится», со сводкой (своей или другого издания), саму открытую книгу не считаем. Аспект важен, если его хвалят у `observed ≥ 3` из них и это больше ожидаемого по доле раздела в каталоге; до 3, по `(observed − expected) / √(expected + 1)`. `matches` — `{ aspect, label, verdict, sharePos, mentions, likedPraised, likedTotal }`, `cautions` — до 2 аспектов с `criticize`: `{ aspect, label, sharePos, mentions, quoteNeg }`. Меньше 3 книг — `need_more`; нет сводки или нечего сказать — `no_data`. Доли по каталогу кэшируются в памяти: после `load:review-summary` сервер перезапустить.
+- **`praise=<аспект>`** в `/search` (все режимы) и `/books`: только книги, у которых аспект с вердиктом `praise` (`plot, characters, style, pace, ending, world, clarity, usefulness, depth, author_view, engagement, illustrations`; другой — 400). У своих книг (ru / kz) сводок нет.
 
 ## Книги на языке читателя
 

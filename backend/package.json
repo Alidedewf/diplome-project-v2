@@ -15,6 +15,7 @@
     "load:own-books": "node scripts/load-own-books.js",
     "load:item-neighbors": "node scripts/load-item-neighbors.js",
     "load:review-summary": "node scripts/load-review-summary.js",
+    "load:reviews": "node scripts/load-reviews.js",
     "test": "vitest run"
   },
   "dependencies": {

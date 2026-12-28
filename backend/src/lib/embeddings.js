@@ -183,3 +183,31 @@ export async function nearestToBook(bookId, { model, limit = 20 }) {
     FROM book_embeddings WHERE model = ${model} AND book_id <> ${bookId}
     ORDER BY embedding::${typ} <=> ${seed} LIMIT ${limit}`
 }
+
+// ——— «Смешать книги» (2.9) ———
+
+// Векторы книг bookIds → Map id → числа; книг без вектора этой модели (или модели нет) в Map нет
+export async function bookVectors(bookIds, { model }) {
+  if (!(await modelDimCached(model))) return new Map()
+  const { rows } = await vectorPool.query(
+    'SELECT book_id, embedding::text AS v FROM book_embeddings WHERE model = $1 AND book_id = ANY($2::varchar[])',
+    [model, bookIds],
+  )
+  return new Map(rows.map((r) => [r.book_id, JSON.parse(r.v)]))
+}
+
+// Близость каждой из книг bookIds к каждому из векторов → Map id → [близость по порядку vectors]. Книги берутся по
+// первичному ключу (model, book_id): MATERIALIZED — чтобы планировщик не пошёл по HNSW
+export async function similaritiesTo(bookIds, vectors, { model }) {
+  const dim = vectors[0]?.length
+  if (!bookIds.length || !dim || (await modelDimCached(model, dim)) !== dim) return new Map()
+  const typ = Prisma.raw(`vector(${dim})`)
+  const columns = Prisma.join(vectors.map((v, i) => Prisma.sql`1 - (pool.v <=> ${vectorLiteral(v)}::${typ}) AS ${Prisma.raw(`s${i}`)}`))
+  const sql = Prisma.sql`
+    WITH pool AS MATERIALIZED (
+      SELECT book_id, embedding::${typ} AS v FROM book_embeddings WHERE model = ${model} AND book_id = ANY(${bookIds}::varchar[])
+    )
+    SELECT book_id, ${columns} FROM pool`
+  const { rows } = await vectorPool.query(sql.text, sql.values)
+  return new Map(rows.map((r) => [r.book_id, vectors.map((_, i) => r[`s${i}`])]))
+}

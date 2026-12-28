@@ -59,8 +59,44 @@ async function summarySource(book) {
   const editions = await prisma.$queryRaw`
     SELECT s.book_id, s.analyzed, b.title FROM review_summaries s JOIN books b ON b.id = s.book_id
     WHERE b.author = ${book.author} AND b.id <> ${book.id}`
-  return editions.filter((e) => sameWork(book.title, e.title))
-    .sort((a, b) => b.analyzed - a.analyzed || a.book_id.localeCompare(b.book_id))[0] ?? null
+  return bestEdition(book, editions)
+}
+
+const bestEdition = (book, editions) => editions.filter((e) => sameWork(book.title, e.title))
+  .sort((a, b) => b.analyzed - a.analyzed || a.book_id.localeCompare(b.book_id))[0] ?? null
+
+// То же для многих книг одним запросом → для каждой книги со сводкой { book, sourceId, section }; section — раздел
+// самой книги (books.section, у служебных — ''). Два издания с одной сводкой считаются один раз
+export async function summarySourcesFor(books) {
+  const own = books.filter((b) => b.source === 'amazon')
+  if (!own.length) return []
+  const ids = own.map((b) => b.id)
+  const authors = [...new Set(own.map((b) => b.author).filter(Boolean))]
+  const rows = await prisma.$queryRaw`
+    SELECT b.id AS book_id, b.title, b.author, coalesce(b.section, '') AS section, s.analyzed
+    FROM books b LEFT JOIN review_summaries s ON s.book_id = b.id
+    WHERE b.id = ANY(${ids}::varchar[])
+    UNION ALL
+    SELECT b.id, b.title, b.author, coalesce(b.section, ''), s.analyzed
+    FROM review_summaries s JOIN books b ON b.id = s.book_id
+    WHERE b.author = ANY(${authors}::text[]) AND NOT (b.id = ANY(${ids}::varchar[]))`
+  const byId = new Map(rows.map((r) => [r.book_id, r]))
+  const byAuthor = new Map()
+  for (const r of rows) {
+    if (r.analyzed != null && r.author) byAuthor.set(r.author, [...(byAuthor.get(r.author) ?? []), r])
+  }
+  const used = new Set()
+  const out = []
+  for (const book of own) {
+    const row = byId.get(book.id)
+    if (!row) continue
+    const source = row.analyzed != null ? row
+      : editionKey(book.title) ? bestEdition(book, (byAuthor.get(book.author) ?? []).filter((e) => e.book_id !== book.id)) : null
+    if (!source || used.has(source.book_id)) continue
+    used.add(source.book_id)
+    out.push({ book, sourceId: source.book_id, section: row.section })
+  }
+  return out
 }
 
 export async function reviewSummaryFor(book) {
