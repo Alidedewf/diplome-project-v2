@@ -8,6 +8,7 @@ predict   — ученик v2 (student.py, softmax-голова) размеча�
             Добор книг с 20–49 отзывами: отбор ≥ 20 минус уже размеченные ≥ 50, части — в review_aspects/min20/.
 summarize — агрегат книга × аспект (обе папки частей) → data/processed/review_summary.parquet.
 site      — правило показа → data/processed/review_summary_site.parquet (строка на показанный пункт, для сайта).
+requote   — в готовом файле для сайта заменить цитаты про другие книги → review_summary_site_v2.parquet.
 show      — сводки из файла для сайта в консоли.
 
     uv run python src/reviews/summarize.py select --min-reviews 50
@@ -16,10 +17,12 @@ show      — сводки из файла для сайта в консоли.
     uv run python src/reviews/summarize.py predict --min-reviews 20 --subdir min20
     uv run python src/reviews/summarize.py summarize
     uv run python src/reviews/summarize.py site
+    uv run python src/reviews/summarize.py requote
     uv run python src/reviews/summarize.py show --books 0441172717
 """
 
 import argparse
+import re
 import sys
 import time
 from pathlib import Path
@@ -52,6 +55,12 @@ EX_POS_BAD_START = r"^\W*(?:unfortunately|however|but|although|though|sadly)\b"
 # отзыва, начинающаяся с тире («-"Atonement" has a mind-blowing ending…» — про другую книгу)
 EX_WORDS = 6
 EX_BAD_START = r"^\s*[-–—*•]"
+# Цитата не берётся, если в кавычках стоит название другой книги из каталога («"Atonement" has a mind-blowing
+# ending…» у Gone Girl). Название — основное, до «:» и «(», от 2 слов или одно слово от 6 букв; в цитате оно должно быть
+# написано с заглавных — иначе это выделение слова («converted», «how to»), а не название
+QUOTED = re.compile(r"""["“«]([^"“”«»]{2,80})["”»]|(?<!\w)['‘]((?:[^'‘’]|(?<=\w)['’](?=\w)){2,80})['’](?!\w)""")
+QUOTE_CHARS = r"""["“«'‘]"""
+TITLE_SMALL = {"a", "an", "the", "of", "and", "or", "in", "on", "to", "for", "with", "at", "by", "from", "is", "vs"}
 SRC_DEFAULT = ["part-*.parquet", "min20/part-*.parquet"]   # прогон ≥ 50 и добор ≥ 20 (книги 20–49 отзывов)
 
 
@@ -213,6 +222,57 @@ def cmd_sample(min_reviews: int, n_random: int = 5):
             f"предложений {len(out)}; случайные: {rnd}")
 
 
+def _norm(s: str) -> str:
+    return " ".join(re.sub(r"[^\w\s']", " ", s.lower().replace("’", "'")).split()).strip("' ")
+
+
+def _main_title(s: str) -> str:
+    return re.split(r"[:(\[]", s, maxsplit=1)[0]
+
+
+def title_index() -> tuple[set, dict]:
+    """(названия каталога, book_id → полное название книги вместе с серией в скобках) — для foreign_title."""
+    b = pd.read_parquet(ROOT / "data" / "processed" / "books_clean.parquet", columns=["parent_asin", "title"])
+    names = {n for n in (_norm(_main_title(t)) for t in b["title"].dropna()) if " " in n or len(n) >= 6}
+    own = {i: f" {_norm(t)} " for i, t in zip(b["parent_asin"], b["title"].fillna(""))}
+    return names, own
+
+
+def foreign_title(sentence: str, book_id: str, names: set, own: dict) -> str | None:
+    """Название другой книги, взятое в предложении в кавычки, или None. Своё название и серия не считаются."""
+    for m in QUOTED.finditer(sentence):
+        raw = _main_title(m.group(1) or m.group(2))
+        n = _norm(raw)
+        if n not in names or f" {n} " in own.get(book_id, ""):
+            continue
+        words = re.findall(r"[^\W_][\w'’]*", raw)
+        big = [w for i, w in enumerate(words) if i == 0 or w.lower() not in TITLE_SMALL]
+        if all(w[0].isupper() or w[0].isdigit() for w in big):
+            return n
+    return None
+
+
+def foreign_mask(book_ids: pd.Series, sentences: pd.Series, names: set, own: dict) -> pd.Series:
+    """True — в предложении название другой книги. Регулярка только по предложениям с кавычками."""
+    out = pd.Series(False, index=sentences.index)
+    q = sentences.str.contains(QUOTE_CHARS, na=False, regex=True)
+    out[q] = [foreign_title(s, b, names, own) is not None for b, s in zip(book_ids[q], sentences[q])]
+    return out
+
+
+def examples(d: pd.DataFrame, has_sp: bool, titles: tuple[set, dict] | None) -> pd.DataFrame:
+    """Лучший пример на (книга, аспект, тональность) в части. d — с колонкой conf; titles — из title_index()."""
+    ok = (~d["aspect"].isin(NOT_IN_SUMMARY) & d["sentence"].str.len().between(EX_MIN, EX_MAX)
+          & (d["sentence"].str.count(r"\S+") >= EX_WORDS) & ~d["sentence"].str.match(EX_BAD_START)
+          & d["sentiment"].isin(["pos", "neg"]) & (d["prob"] >= EX_PROB)
+          & (d["sent_prob"] >= EX_SENT if has_sp else True))
+    ok &= ~((d["sentiment"] == "pos") & d["sentence"].str.contains(EX_POS_BAD_START, case=False, regex=True))
+    ex = d.loc[ok, ["book_id", "aspect", "sentiment", "sentence", "conf"]]
+    if titles:
+        ex = ex[~foreign_mask(ex["book_id"], ex["sentence"], *titles)]
+    return ex.sort_values("conf", ascending=False).drop_duplicates(["book_id", "aspect", "sentiment"])
+
+
 def mentions(d: pd.DataFrame) -> pd.DataFrame:
     """Упоминания аспектов: главный и второй (у второго та же тональность — так устроен ученик); без none / delivery."""
     cols = ["book_id", "review_id", "sentence", "aspect", "sentiment", "conf"]
@@ -248,6 +308,7 @@ def cmd_summarize(src: list[str] = SRC_DEFAULT, dst: Path = SUMMARY, books: list
     filt = [("book_id", "in", books)] if books else None
     files = [f for pat in src for f in sorted(OUT.glob(pat))]
     log(t0, f"частей: {len(files)} ({', '.join(src)})")
+    titles = title_index()
     for f in files:
         has_sp = "sent_prob" in pq.read_schema(f).names     # в первых частях (до 12.11 вечера) уверенности тональности нет
         d = pd.read_parquet(f, columns=["book_id", "review_id", "type", "sentence", "aspect", "sentiment", "prob",
@@ -268,14 +329,8 @@ def cmd_summarize(src: list[str] = SRC_DEFAULT, dst: Path = SUMMARY, books: list
         fp.loc[o & both.reindex(fp.index, fill_value=False) & (st >= 4).reindex(fp.index, fill_value=False), "n"] = False
         fp.loc[o & both.reindex(fp.index, fill_value=False) & (st <= 2).reindex(fp.index, fill_value=False), "p"] = False
         flags.append(fp)
-        ok = (~d["aspect"].isin(NOT_IN_SUMMARY) & d["sentence"].str.len().between(EX_MIN, EX_MAX)
-              & (d["sentence"].str.count(r"\S+") >= EX_WORDS) & ~d["sentence"].str.match(EX_BAD_START)
-              & d["sentiment"].isin(["pos", "neg"]) & (d["prob"] >= EX_PROB)
-              & (d["sent_prob"] >= EX_SENT if has_sp else True))
-        ok &= ~((d["sentiment"] == "pos") & d["sentence"].str.contains(EX_POS_BAD_START, case=False, regex=True))
-        ex = d.loc[ok, ["book_id", "aspect", "sentiment", "sentence", "conf"]]
-        exs.append(ex.sort_values("conf", ascending=False).drop_duplicates(["book_id", "aspect", "sentiment"]))
-        del d, m, ex
+        exs.append(examples(d, has_sp, titles))
+        del d, m
     rv_all = pd.concat(revs).drop_duplicates(["book_id", "review_id"])
     n_rev = rv_all.groupby("book_id")["review_id"].nunique().rename("отзывов_проанализировано")
     kind = rv_all.groupby("book_id")["type"].first()
@@ -318,6 +373,7 @@ STRICT = {"accuracy", "editing"}
 POS, NEG = 0.7, 0.4
 EX_SIDE_MIN = 2
 SITE = ROOT / "data" / "processed" / "review_summary_site.parquet"
+SITE_V2 = SITE.with_name("review_summary_site_v2.parquet")
 NONBOOK = ROOT / "data" / "processed" / "nonbook_books.parquet"
 VERDICT_RU = {"praise": "хвалят", "mixed": "мнения расходятся", "criticize": "ругают"}
 
@@ -381,6 +437,56 @@ def cmd_site(src: Path = SUMMARY, dst: Path = SITE):
     print("вердикты «в целом»:", s.loc[s["kind"] == "overall", "verdict"].value_counts(normalize=True).round(3).to_dict())
 
 
+def cmd_requote(src: Path = SITE, dst: Path = SITE_V2):
+    """Заменить в файле для сайта цитаты с чужими названиями следующими по уверенности из review_aspects/.
+
+    Из частей читаются только книги с такими цитатами; остальные колонки и строки не меняются. Для проверки тот же
+    выбор без правила сверяется со старыми цитатами."""
+    t0 = time.perf_counter()
+    assert src != dst
+    s = pd.read_parquet(src)
+    titles = title_index()
+    bad = {}
+    for side in ("pos", "neg"):
+        q = s[f"quote_{side}"]
+        x = s[q.notna()]
+        m = foreign_mask(x["book_id"], x[f"quote_{side}"], *titles)
+        bad[side] = x.index[m.to_numpy()]
+        log(t0, f"quote_{side}: цитат {len(x):,}, с чужим названием {len(bad[side]):,}")
+    books = sorted(set(s.loc[bad["pos"].union(bad["neg"]), "book_id"]))
+    log(t0, f"книг с такими цитатами: {len(books):,}")
+    new, old = [], []
+    for f in [f for pat in SRC_DEFAULT for f in sorted(OUT.glob(pat))]:
+        has_sp = "sent_prob" in pq.read_schema(f).names
+        d = pd.read_parquet(f, columns=["book_id", "review_id", "sentence", "aspect", "sentiment", "prob"]
+                            + (["sent_prob"] if has_sp else []), filters=[("book_id", "in", books)])
+        if d.empty:
+            continue
+        d["conf"] = d["prob"] * (d["sent_prob"] if has_sp else 1.0)
+        new.append(examples(d, has_sp, titles))
+        old.append(examples(d, has_sp, None))
+        del d
+
+    def best(parts):
+        ex = pd.concat(parts).sort_values("conf", ascending=False).drop_duplicates(["book_id", "aspect", "sentiment"])
+        return ex.set_index(["book_id", "aspect", "sentiment"])["sentence"]
+
+    new, old = best(new), best(old)
+    for side, idx in bad.items():
+        key = pd.MultiIndex.from_arrays([s.loc[idx, "book_id"], s.loc[idx, "aspect"], [side] * len(idx)])
+        same = (old.reindex(key).to_numpy() == s.loc[idx, f"quote_{side}"].to_numpy()).sum()
+        repl = new.reindex(key).to_numpy()
+        s.loc[idx, f"quote_{side}"] = [r if isinstance(r, str) else None for r in repl]
+        n = sum(isinstance(r, str) for r in repl)
+        log(t0, f"quote_{side}: заменено {n:,}, без замены (пусто) {len(idx) - n:,}; "
+                f"старая цитата воспроизведена из частей {same:,} из {len(idx):,}")
+    pq.write_table(pa.Table.from_pandas(s, schema=pq.read_schema(src), preserve_index=False), dst)
+    a, b = pq.read_table(src), pq.read_table(dst)
+    cols = [c for c in a.column_names if not c.startswith("quote_")]
+    assert a.schema.equals(b.schema) and a.select(cols).equals(b.select(cols))
+    log(t0, f"{dst.name}: {b.num_rows:,} строк; схема и все колонки, кроме цитат, совпадают со старым файлом")
+
+
 def cmd_show(src: Path = SITE, books: list[str] | None = None):
     s = pd.read_parquet(src)
     titles = pd.read_parquet(ROOT / "data" / "processed" / "books_clean.parquet",
@@ -401,7 +507,7 @@ def cmd_show(src: Path = SITE, books: list[str] | None = None):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["select", "predict", "sample", "summarize", "site", "show"])
+    ap.add_argument("cmd", choices=["select", "predict", "sample", "summarize", "site", "requote", "show"])
     ap.add_argument("--src", nargs="+", default=SRC_DEFAULT, help="summarize: какие файлы review_aspects/ брать")
     ap.add_argument("--dst", default=str(SUMMARY), help="summarize: куда писать агрегат; site: откуда брать")
     ap.add_argument("--site", default=str(SITE), help="site: куда писать файл для сайта; show: какой показать")
@@ -417,7 +523,8 @@ def main():
     {"select": lambda: cmd_select(a.min_reviews, a.exclude),
      "predict": lambda: cmd_predict(a.min_reviews, a.subdir, a.chunk, a.batch, a.max_groups),
      "sample": lambda: cmd_sample(a.min_reviews), "summarize": lambda: cmd_summarize(a.src, Path(a.dst), a.books),
-     "site": lambda: cmd_site(Path(a.dst), Path(a.site)), "show": lambda: cmd_show(Path(a.site), a.books)}[a.cmd]()
+     "site": lambda: cmd_site(Path(a.dst), Path(a.site)),
+     "requote": lambda: cmd_requote(Path(a.site)), "show": lambda: cmd_show(Path(a.site), a.books)}[a.cmd]()
 
 
 if __name__ == "__main__":
